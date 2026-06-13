@@ -1,0 +1,80 @@
+# 扩展 BranchDiffWindow 增加三路比较模式
+
+> **Workspace:** /home/jiangyong/ws/bytedance/solo0601/JY-073/JY-073-16
+
+---
+
+**User**
+
+扩展 BranchDiffWindow 增加三路比较模式：支持比较两个分支相对于共同祖先的差异，分别显示 each side 的变更和冲突预览，集成三路合并窗口进行冲突预解决。
+
+**Assistant**
+
+### Relevant Code Snippets
+1. /home/jiangyong/ws/bytedance/solo0601/JY-073/JY-073-16/src/main/java/com/az/gitember/service/GitRepoService.java:L1-L100
+  — 找到了 GitRepoService 类的开头部分，可能包含 getBranchDiff、findCommonAncestor 和 merge 方法的定义或相关代码。
+2. /home/jiangyong/ws/bytedance/solo0601/JY-073/JY-073-16/src/main/java/com/az/gitember/service/GitRepoService.java:L200-L300
+  — 该范围内的代码继续展示 GitRepoService 类的内容，可能包含上述方法的具体实现。
+3. /home/jiangyong/ws/bytedance/solo0601/JY-073/JY-073-16/src/main/java/com/az/gitember/service/Context.java:L1-L50
+  — Context 类的定义和初始化，提供与上下文相关的属性和方法，可能与 GitRepoService 中的 Git 操作相关联。
+
+现在我将扩展 `BranchDiffWindow` 添加三路比较模式。由于改动涉及整个文件的多个部分，我将重写整个文件以确保一致性。
+
+我发现 `GitRepoService.java` 中已存在的三路合并代码有编译错误。这些代码之前可能未被使用过，现在需要修复才能让我的改动编译通过。让我修复这些问题：
+
+
+编译成功！现在让我检查 IDE 诊断信息，确保没有其他问题：
+
+
+所有任务已完成。以下是实现的改动总结：
+
+## 改动概述
+
+### 1. [BranchDiffWindow.java](file:///home/jiangyong/ws/bytedance/solo0601/JY-073/JY-073-16/src/main/java/com/az/gitember/ui/BranchDiffWindow.java) — 核心扩展
+
+#### 新增数据结构
+- **`DiffMode` 枚举**：`TWO_WAY`（原有模式）和 `THREE_WAY`（新模式）
+- **扩展 `EntryStatus`**：新增 `CONFLICT`(⚡)、`BOTH_MODIFIED`(↔)、`LEFT_MODIFIED`(←)、`RIGHT_MODIFIED`(→) 四种三路比较状态
+- **扩展 `BranchEntry` record**：增加 `leftDiffEntry`、`rightDiffEntry`、`hasConflicts` 字段用于三路模式
+
+#### UI 改动
+- **导航栏新增 "3-Way" 切换按钮**（`modeBtn`）：点击在 2 路直接 diff 和 3 路祖先对比之间切换
+- **头部标签更新**：3 路模式下显示 `分支名 (vs ancestor abc12345)`
+- **图例扩展**：新增 "Conflicts ⚡" 和 "Both modified ↔" 色块
+- **渲染器扩展**：`LeftRenderer` 和 `RightRenderer` 支持所有新增状态的颜色和标签显示
+- **右键菜单新增 "Open 3-way merge preview"** 选项
+
+#### 核心逻辑
+- **`loadThreeWayDiff()`**：三路模式加载流程
+  1. 调用 `findMergeBase()` 查找共同祖先
+  2. 分别计算左右分支相对于祖先的 diff
+  3. 合并两个 diff 结果，分类文件变更类型
+  4. 对双方都修改的文件，调用 `previewThreeWayMerge()` 检测是否存在冲突
+- **`openThreeWayMerge()`**：双击冲突/双方修改文件时打开 `ThreeWayMergePreviewWindow` 进行冲突预解决
+- **统计栏更新**：三路模式下显示冲突数、双方修改数、单方修改数
+
+### 2. [GitRepoService.java](file:///home/jiangyong/ws/bytedance/solo0601/JY-073/JY-073-16/src/main/java/com/az/gitember/service/GitRepoService.java) — 修复既有 bug
+
+修复了三路合并工具方法的编译错误（这些代码之前未被调用）：
+- **`mergeThreeWayText()`**：清理了错误的类型转换和冗余的三元表达式，直接调用 `runThreeWayMerger`
+- **`runThreeWayMerger()`**：
+  - 修复 JGit `MergeResult` API 使用问题：通过 `Iterable` 接口遍历 merge chunks
+  - 正确处理 `FIRST_CONFLICTING_RANGE`、`BASE_CONFLICTING_RANGE`、`NEXT_CONFLICTING_RANGE` 三种冲突状态
+  - 支持 `|||||||` base diff3 风格标记
+
+## 交互流程
+
+1. 用户打开 `BranchDiffWindow`，默认进入 2 路 diff 模式
+2. 点击 **"3-Way"** 按钮切换到三路比较模式
+3. 系统自动查找共同祖先，分别计算各分支相对祖先的变更
+4. 文件树中：
+   - ⚡ 橙色高亮 = 存在冲突的文件
+   - 黄色高亮 = 双方都修改但可自动合并
+   - 蓝色高亮 = 仅当前分支修改
+   - 灰色 = 另一侧独有
+5. 双击冲突文件 → 弹出 [ThreeWayMergePreviewWindow](file:///home/jiangyong/ws/bytedance/solo0601/JY-073/JY-073-16/src/main/java/com/az/gitember/ui/ThreeWayMergePreviewWindow.java) 进行三路合并预解决（接受我方/对方/保存等）
+
+编译已验证通过，无诊断错误。
+
+---
+

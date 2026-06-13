@@ -179,6 +179,19 @@ public final class SyntaxStyleUtil {
     public static Color rowFgAdded()   { return isDarkTheme() ? new Color(180, 240, 180) : Color.BLACK; }
     public static Color rowFgDeleted() { return isDarkTheme() ? new Color(240, 160, 160) : Color.BLACK; }
     public static Color rowFgChanged() { return isDarkTheme() ? new Color(160, 195, 255) : Color.BLACK; }
+    public static Color rowFgConflict() { return isDarkTheme() ? new Color(255, 200, 100) : Color.BLACK; }
+
+    public static Color conflictBg() {
+        return isDarkTheme() ?
+                new Color(180, 100, 0) :
+                new Color(255, 200, 100);
+    }
+
+    public static Color conflictBgLight() {
+        return isDarkTheme() ?
+                new Color(120, 70, 0, 180) :
+                new Color(255, 220, 150, 200);
+    }
 
     /**
      * Returns a theme-aware foreground colour for a SCM file-status label

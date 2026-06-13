@@ -3598,5 +3598,224 @@ public class GitRepoService {
         return out;
     }
 
+    // ==========================================================================
+    //  Three-way diff / merge support
+    // ==========================================================================
+
+    /**
+     * Result of a three-way comparison for a single file.
+     */
+    public static class ThreeWayFileResult {
+        public final String path;
+        public final String baseContent;
+        public final String oursContent;
+        public final String theirsContent;
+        public final String mergedContent;
+        public final boolean hasConflicts;
+
+        public ThreeWayFileResult(String path, String baseContent, String oursContent,
+                                   String theirsContent, String mergedContent, boolean hasConflicts) {
+            this.path = path;
+            this.baseContent = baseContent;
+            this.oursContent = oursContent;
+            this.theirsContent = theirsContent;
+            this.mergedContent = mergedContent;
+            this.hasConflicts = hasConflicts;
+        }
+    }
+
+    /**
+     * Performs a three-way merge preview for a single file without touching the working tree.
+     *
+     * @param baseRef    common ancestor ref (branch name or commit SHA)
+     * @param oursRef    our side ref (left branch)
+     * @param theirsRef  their side ref (right branch)
+     * @param filePath   path within the repository
+     * @return merge result including merged text with conflict markers and conflict flag
+     */
+    public ThreeWayFileResult previewThreeWayMerge(String baseRef, String oursRef, String theirsRef,
+                                                    String filePath) throws Exception {
+        String baseContent   = getFileContentAtRef(baseRef, filePath);
+        String oursContent   = getFileContentAtRef(oursRef, filePath);
+        String theirsContent = getFileContentAtRef(theirsRef, filePath);
+
+        String merged = mergeThreeWayText(baseContent, oursContent, theirsContent,
+                shortName(oursRef), shortName(theirsRef));
+        boolean hasConflicts = merged.contains("<<<<<<<");
+
+        return new ThreeWayFileResult(filePath, baseContent, oursContent, theirsContent, merged, hasConflicts);
+    }
+
+    /**
+     * Finds the merge-base (common ancestor) SHA between two refs.
+     *
+     * @return the SHA of the merge-base, or null if none exists
+     */
+    public String findMergeBase(String refA, String refB) throws Exception {
+        ObjectId aId = repository.resolve(refA);
+        ObjectId bId = repository.resolve(refB);
+        if (aId == null || bId == null) return null;
+        try (RevWalk walk = new RevWalk(repository)) {
+            RevCommit aCommit = walk.parseCommit(aId);
+            RevCommit bCommit = walk.parseCommit(bId);
+            walk.setRevFilter(RevFilter.MERGE_BASE);
+            walk.markStart(aCommit);
+            walk.markStart(bCommit);
+            RevCommit base = walk.next();
+            return base != null ? base.getName() : null;
+        }
+    }
+
+    /**
+     * Returns diff entries for "ours vs base" (changes we made relative to the common ancestor).
+     */
+    public List<DiffEntry> getDiffVsAncestor(String ancestorRef, String ourRef) throws Exception {
+        ObjectId ancId = repository.resolve(ancestorRef);
+        ObjectId ourId = repository.resolve(ourRef);
+        if (ancId == null) throw new IllegalArgumentException("Cannot resolve ancestor ref: " + ancestorRef);
+        if (ourId == null) throw new IllegalArgumentException("Cannot resolve our ref: " + ourRef);
+
+        try (RevWalk walk = new RevWalk(repository);
+             ObjectReader reader = repository.newObjectReader()) {
+
+            RevCommit ancCommit = walk.parseCommit(ancId);
+            RevCommit ourCommit = walk.parseCommit(ourId);
+
+            CanonicalTreeParser oldTree = new CanonicalTreeParser();
+            oldTree.reset(reader, ancCommit.getTree());
+
+            CanonicalTreeParser newTree = new CanonicalTreeParser();
+            newTree.reset(reader, ourCommit.getTree());
+
+            try (Git git = new Git(repository)) {
+                return git.diff()
+                        .setOldTree(oldTree)
+                        .setNewTree(newTree)
+                        .call();
+            }
+        }
+    }
+
+    // ---- helpers -------------------------------------------------------------
+
+    private static String shortName(String ref) {
+        if (ref == null) return "";
+        if (ref.startsWith("refs/heads/"))  return ref.substring("refs/heads/".length());
+        if (ref.startsWith("refs/remotes/")) return ref.substring("refs/remotes/".length());
+        if (ref.startsWith("refs/tags/"))   return ref.substring("refs/tags/".length());
+        return ref;
+    }
+
+    /**
+     * Performs an in-memory three-way text merge using JGit's RESOLVE merge algorithm.
+     * Returns the merged text; conflict regions are wrapped in standard git markers.
+     */
+    private static String mergeThreeWayText(String base, String ours, String theirs,
+                                             String oursLabel, String theirsLabel) {
+        try {
+            return runThreeWayMerger(base, ours, theirs, oursLabel, theirsLabel);
+        } catch (Exception e) {
+            log.log(Level.WARNING, "Three-way merge failed, falling back to conflict markers", e);
+            return buildManualConflict(base, ours, theirs, oursLabel, theirsLabel);
+        }
+    }
+
+    /**
+     * Runs a real three-way text merge using JGit's MergeAlgorithm.
+     */
+    private static String runThreeWayMerger(String base, String ours, String theirs,
+                                            String oursLabel, String theirsLabel) {
+        try {
+            org.eclipse.jgit.diff.RawText baseRt = new org.eclipse.jgit.diff.RawText(
+                    base.getBytes(StandardCharsets.UTF_8));
+            org.eclipse.jgit.diff.RawText oursRt = new org.eclipse.jgit.diff.RawText(
+                    ours.getBytes(StandardCharsets.UTF_8));
+            org.eclipse.jgit.diff.RawText theirsRt = new org.eclipse.jgit.diff.RawText(
+                    theirs.getBytes(StandardCharsets.UTF_8));
+
+            org.eclipse.jgit.merge.MergeAlgorithm algo = new org.eclipse.jgit.merge.MergeAlgorithm();
+            org.eclipse.jgit.merge.MergeResult<org.eclipse.jgit.diff.RawText> mr =
+                    algo.merge(org.eclipse.jgit.diff.RawTextComparator.DEFAULT, baseRt, oursRt, theirsRt);
+
+            List<org.eclipse.jgit.diff.RawText> sequences = mr.getSequences();
+            StringBuilder sb = new StringBuilder();
+            boolean inConflict = false;
+            boolean oursWritten = false;
+
+            for (Object obj : mr) {
+                org.eclipse.jgit.merge.MergeChunk chunk = (org.eclipse.jgit.merge.MergeChunk) obj;
+                org.eclipse.jgit.diff.RawText src = sequences.get(chunk.getSequenceIndex());
+                org.eclipse.jgit.merge.MergeChunk.ConflictState cs = chunk.getConflictState();
+
+                if (cs == org.eclipse.jgit.merge.MergeChunk.ConflictState.NO_CONFLICT) {
+                    if (inConflict) {
+                        sb.append(">>>>>>> ").append(theirsLabel).append('\n');
+                        inConflict = false;
+                        oursWritten = false;
+                    }
+                    for (int j = chunk.getBegin(); j < chunk.getEnd(); j++) {
+                        sb.append(src.getString(j));
+                        if (j < src.size() - 1 || src.isMissingNewlineAtEnd()) sb.append('\n');
+                    }
+                } else {
+                    if (!inConflict) {
+                        sb.append("<<<<<<< ").append(oursLabel).append('\n');
+                        inConflict = true;
+                        oursWritten = false;
+                    }
+                    if (cs == org.eclipse.jgit.merge.MergeChunk.ConflictState.FIRST_CONFLICTING_RANGE) {
+                        for (int j = chunk.getBegin(); j < chunk.getEnd(); j++) {
+                            sb.append(src.getString(j));
+                            if (j < src.size() - 1 || src.isMissingNewlineAtEnd()) sb.append('\n');
+                        }
+                        oursWritten = true;
+                    } else if (cs == org.eclipse.jgit.merge.MergeChunk.ConflictState.BASE_CONFLICTING_RANGE) {
+                        if (oursWritten) {
+                            sb.append("|||||||\n");
+                            oursWritten = false;
+                        }
+                        for (int j = chunk.getBegin(); j < chunk.getEnd(); j++) {
+                            sb.append(src.getString(j));
+                            if (j < src.size() - 1 || src.isMissingNewlineAtEnd()) sb.append('\n');
+                        }
+                    } else if (cs == org.eclipse.jgit.merge.MergeChunk.ConflictState.NEXT_CONFLICTING_RANGE) {
+                        sb.append("=======\n");
+                        for (int j = chunk.getBegin(); j < chunk.getEnd(); j++) {
+                            sb.append(src.getString(j));
+                            if (j < src.size() - 1 || src.isMissingNewlineAtEnd()) sb.append('\n');
+                        }
+                        sb.append(">>>>>>> ").append(theirsLabel).append('\n');
+                        inConflict = false;
+                        oursWritten = false;
+                    }
+                }
+            }
+            if (inConflict) {
+                sb.append(">>>>>>> ").append(theirsLabel).append('\n');
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            log.log(Level.WARNING, "JGit merge algorithm failed, using manual fallback", e);
+            return buildManualConflict(base, ours, theirs, oursLabel, theirsLabel);
+        }
+    }
+
+    private static String buildManualConflict(String base, String ours, String theirs,
+                                              String oursLabel, String theirsLabel) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("<<<<<<< ").append(oursLabel).append('\n');
+        if (!ours.isEmpty()) {
+            sb.append(ours);
+            if (!ours.endsWith("\n")) sb.append('\n');
+        }
+        sb.append("=======\n");
+        if (!theirs.isEmpty()) {
+            sb.append(theirs);
+            if (!theirs.endsWith("\n")) sb.append('\n');
+        }
+        sb.append(">>>>>>> ").append(theirsLabel).append('\n');
+        return sb.toString();
+    }
+
 }
 
